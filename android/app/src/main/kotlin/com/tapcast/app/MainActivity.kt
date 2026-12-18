@@ -29,7 +29,7 @@ class MainActivity : FlutterActivity() {
     private val main = Handler(Looper.getMainLooper())
     private var eventSink: EventChannel.EventSink? = null
     private var pendingMediaResult: MethodChannel.Result? = null
-    private var pendingMirror: Triple<Map<String, Any?>, String, String>? = null
+    private var pendingMirror: Map<String, Any?>? = null
     private var pendingMirrorResult: MethodChannel.Result? = null
     private var pipReady = false
     private var pipPlaying = false
@@ -234,7 +234,13 @@ class MainActivity : FlutterActivity() {
                     result.error("bad_args", "device is required", null)
                     return
                 }
-                pendingMirror = Triple(dev, call.argument<String>("format") ?: "ts", call.argument<String>("quality") ?: "balanced")
+                pendingMirror = mapOf(
+                    "device" to dev,
+                    "format" to (call.argument<String>("format") ?: "ts"),
+                    "quality" to (call.argument<String>("quality") ?: "balanced"),
+                    "fill" to (call.argument<String>("fill") ?: "fit"),
+                    "keepScreen" to (call.argument<Boolean>("keepScreen") ?: true),
+                )
                 pendingMirrorResult = result
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                     ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
@@ -305,7 +311,7 @@ class MainActivity : FlutterActivity() {
             pendingMirrorResult = null
             if (args != null && res != null) {
                 if (resultCode == RESULT_OK && data != null) {
-                    MirrorService.start(applicationContext, resultCode, data, args.first, args.second, args.third)
+                    MirrorService.start(applicationContext, resultCode, data, args)
                     res.success(true)
                 } else {
                     res.error("denied", "Screen recording was not allowed", null)

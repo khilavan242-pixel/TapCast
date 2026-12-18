@@ -19,6 +19,8 @@ class MirrorPage extends StatefulWidget {
 class _MirrorPageState extends State<MirrorPage> {
   String _format = 'ts';
   String _quality = 'balanced';
+  String _fill = 'fit';
+  bool _keepScreen = true;
   String _status = 'idle';
   String _message = '';
   String _tv = '';
@@ -81,7 +83,7 @@ class _MirrorPageState extends State<MirrorPage> {
       _message = 'Starting…';
     });
     try {
-      await c.native.mirrorStart(d, format: _format, quality: _quality);
+      await c.native.mirrorStart(d, format: _format, quality: _quality, fill: _fill, keepScreen: _keepScreen);
     } on PlatformException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -141,7 +143,31 @@ class _MirrorPageState extends State<MirrorPage> {
               selected: {_quality},
               onSelectionChanged: _on ? null : (v) => setState(() => _quality = v.first),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
+            Text('Picture on the TV', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 6),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'fit', label: Text('Fit')),
+                ButtonSegment(value: 'stretch', label: Text('Stretch to fill')),
+              ],
+              selected: {_fill},
+              onSelectionChanged: _on ? null : (v) => setState(() => _fill = v.first),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Fit keeps the shape (side bars when the phone is upright). Turn the phone sideways to fill the TV. '
+              'Stretch fills the TV but looks wide; keep the phone in the way you start it.',
+              style: theme.textTheme.bodySmall,
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Keep phone screen on (dimmed)'),
+              subtitle: const Text('Stops the screen switching off, which can stop the picture'),
+              value: _keepScreen,
+              onChanged: _on ? null : (v) => setState(() => _keepScreen = v),
+            ),
+            const SizedBox(height: 12),
             if (_on)
               FilledButton.icon(
                 onPressed: _stop,
@@ -177,8 +203,7 @@ class _MirrorPageState extends State<MirrorPage> {
             const SizedBox(height: 20),
             Text(
               'The picture reaches the TV after a few seconds. Apps that block screen recording '
-              '(some video and banking apps) show black. Turn the phone sideways before you start '
-              'for a wide picture.',
+              '(some video and banking apps) show black.',
               style: theme.textTheme.bodySmall,
             ),
           ],

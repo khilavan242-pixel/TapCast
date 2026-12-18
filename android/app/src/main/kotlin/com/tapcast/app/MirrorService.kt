@@ -21,6 +21,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -46,6 +47,8 @@ class MirrorService : Service() {
     private var server: MirrorServer? = null
     private var device: DlnaCaster.Device? = null
     private var wake: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var renderer: StretchRenderer? = null
     private val lines = ArrayList<String>()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -78,10 +81,12 @@ class MirrorService : Service() {
         val data = intent.getParcelableExtra<Intent>("data")
         val hls = intent.getStringExtra("format") == "hls"
         val quality = intent.getStringExtra("quality") ?: "balanced"
+        val stretch = intent.getStringExtra("fill") == "stretch"
+        val keepScreen = intent.getBooleanExtra("keepScreen", true)
         status("starting", "Starting…")
         thread(name = "mirror-start") {
             try {
-                begin(code, data!!, dev, hls, quality)
+                begin(code, data!!, dev, hls, quality, stretch, keepScreen)
             } catch (e: Throwable) {
                 stopMirror(e.message ?: "Could not start mirroring", error = true)
             }
@@ -114,7 +119,7 @@ class MirrorService : Service() {
         DlnaCaster.emitExternal(m)
     }
 
-    private fun begin(resultCode: Int, data: Intent, dev: DlnaCaster.Device, hls: Boolean, quality: String) {
+    private fun begin(resultCode: Int, data: Intent, dev: DlnaCaster.Device, hls: Boolean, quality: String, stretch: Boolean, keepScreen: Boolean) {
         // The TV is used for the screen now, not for a queue.
         try {
             DlnaCaster.stopNow()
@@ -122,7 +127,19 @@ class MirrorService : Service() {
             // nothing was playing
         }
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tapcast:mirror").apply { acquire(4 * 60 * 60 * 1000L) }
+        @Suppress("DEPRECATION")
+        val level = if (keepScreen) PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE else PowerManager.PARTIAL_WAKE_LOCK
+        wake = pm.newWakeLock(level, "tapcast:mirror").apply { acquire(4 * 60 * 60 * 1000L) }
+        try {
+            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            wifiLock = wifi.createWifiLock(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                "tapcast:mirror",
+            ).apply { acquire() }
+        } catch (e: Exception) {
+            log("Wi-Fi lock not available")
+        }
 
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val proj = mpm.getMediaProjection(resultCode, data) ?: throw IllegalStateException("Screen recording was not allowed")
@@ -133,26 +150,24 @@ class MirrorService : Service() {
             }
         }, handler)
 
-        // size and quality
+        // The picture sent to the TV is always wide (16:9), so turning the phone sideways fills it.
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        var w: Int
-        var h: Int
+        var sw: Int
+        var sh: Int
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val b = wm.currentWindowMetrics.bounds
-            w = b.width(); h = b.height()
+            sw = b.width(); sh = b.height()
         } else {
             val dm = android.util.DisplayMetrics()
             @Suppress("DEPRECATION")
             wm.defaultDisplay.getRealMetrics(dm)
-            w = dm.widthPixels; h = dm.heightPixels
+            sw = dm.widthPixels; sh = dm.heightPixels
         }
         val dpi = resources.displayMetrics.densityDpi
-        val maxEdge = when (quality) { "low" -> 960; "high" -> 1920; else -> 1280 }
+        val w = when (quality) { "low" -> 960; "high" -> 1920; else -> 1280 }
+        val h = w * 9 / 16
         val bitrate = when (quality) { "low" -> 2_000_000; "high" -> 8_000_000; else -> 4_000_000 }
         val fps = if (quality == "low") 24 else 30
-        val scale = minOf(1.0, maxEdge.toDouble() / maxOf(w, h))
-        w = ((w * scale).toInt() / 2) * 2
-        h = ((h * scale).toInt() / 2) * 2
 
         // audio first, so the stream description is right
         var hasAudio = false
@@ -200,8 +215,21 @@ class MirrorService : Service() {
         venc = v
         val surface = v.createInputSurface()
         v.start()
+        var target = surface
+        var vw = w
+        var vh = h
+        if (stretch) {
+            // the phone screen as it is, stretched over the whole wide picture
+            val k = minOf(1.0, 1280.0 / maxOf(sw, sh))
+            vw = ((sw * k).toInt() / 2) * 2
+            vh = ((sh * k).toInt() / 2) * 2
+            val r = StretchRenderer(surface, vw, vh, w, h)
+            r.start()
+            renderer = r
+            target = r.input
+        }
         display = proj.createVirtualDisplay(
-            "tapcast-mirror", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, handler,
+            "tapcast-mirror", vw, vh, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, target, null, handler,
         )
         thread(name = "mirror-video") { drainVideo(v, mux) }
 
@@ -219,7 +247,7 @@ class MirrorService : Service() {
             thread(name = "mirror-audio") { pumpAudio(record!!, a, mux) }
         }
 
-        log("Capturing ${w}x$h, ${bitrate / 1000} kbit/s, ${if (hasAudio) "with sound" else "no sound"}")
+        log("Picture ${w}x$h ${if (stretch) "stretched" else "fitted"}, ${bitrate / 1000} kbit/s, ${if (hasAudio) "with sound" else "no sound"}")
 
         val ip = DlnaCaster.localAddressFor(dev)
         val url = "http://$ip:${srv.port}/live.${if (hls) "m3u8" else "ts"}"
@@ -353,8 +381,10 @@ class MirrorService : Service() {
         try { aenc?.release() } catch (e: Exception) { /* ignore */ }
         try { projection?.stop() } catch (e: Exception) { /* ignore */ }
         server?.stop()
+        try { renderer?.release() } catch (e: Exception) { /* ignore */ }
+        try { wifiLock?.release() } catch (e: Exception) { /* ignore */ }
         try { wake?.release() } catch (e: Exception) { /* ignore */ }
-        display = null; record = null; venc = null; aenc = null; projection = null; server = null
+        renderer = null; wifiLock = null; display = null; record = null; venc = null; aenc = null; projection = null; server = null
         status(if (error) "error" else "stopped", reason)
         if (instance === this) instance = null
         handler.post {
@@ -372,7 +402,9 @@ class MirrorService : Service() {
         @Volatile var instance: MirrorService? = null
         @Volatile var lastStatus: Map<String, Any?>? = null
 
-        fun start(context: Context, resultCode: Int, data: Intent, dev: Map<String, Any?>, format: String, quality: String) {
+        @Suppress("UNCHECKED_CAST")
+        fun start(context: Context, resultCode: Int, data: Intent, args: Map<String, Any?>) {
+            val dev = (args["device"] as? Map<String, Any?>) ?: emptyMap()
             val i = Intent(context, MirrorService::class.java)
                 .putExtra("resultCode", resultCode)
                 .putExtra("data", data)
@@ -381,8 +413,10 @@ class MirrorService : Service() {
                 .putExtra("serviceType", dev["serviceType"] as? String)
                 .putExtra("renderUrl", dev["renderUrl"] as? String)
                 .putExtra("renderType", dev["renderType"] as? String)
-                .putExtra("format", format)
-                .putExtra("quality", quality)
+                .putExtra("format", args["format"] as? String ?: "ts")
+                .putExtra("quality", args["quality"] as? String ?: "balanced")
+                .putExtra("fill", args["fill"] as? String ?: "fit")
+                .putExtra("keepScreen", args["keepScreen"] as? Boolean ?: true)
             ContextCompat.startForegroundService(context, i)
         }
 

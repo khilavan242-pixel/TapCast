@@ -153,7 +153,7 @@ class MirrorServer(private val hls: Boolean, private val segMs: Int, private val
             while (running && !c.dead) {
                 val d = c.q.poll(1, TimeUnit.SECONDS)
                 if (d == null) {
-                    if (++idle > 20) break
+                    if (++idle > 120) break
                     continue
                 }
                 idle = 0

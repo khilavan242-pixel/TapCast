@@ -74,8 +74,15 @@ class Native {
 
   // ---- screen mirroring ----
 
-  Future<void> mirrorStart(CastDevice device, {required String format, required String quality}) =>
-      _methods.invokeMethod<void>('mirrorStart', {'device': device.toMap(), 'format': format, 'quality': quality});
+  Future<void> mirrorStart(CastDevice device,
+          {required String format, required String quality, required String fill, required bool keepScreen}) =>
+      _methods.invokeMethod<void>('mirrorStart', {
+        'device': device.toMap(),
+        'format': format,
+        'quality': quality,
+        'fill': fill,
+        'keepScreen': keepScreen,
+      });
 
   Future<void> mirrorStop() => _methods.invokeMethod<void>('mirrorStop');
 
