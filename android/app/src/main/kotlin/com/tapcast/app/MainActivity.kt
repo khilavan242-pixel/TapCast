@@ -29,6 +29,8 @@ class MainActivity : FlutterActivity() {
     private val main = Handler(Looper.getMainLooper())
     private var eventSink: EventChannel.EventSink? = null
     private var pendingMediaResult: MethodChannel.Result? = null
+    private var pendingMirror: Triple<Map<String, Any?>, String, String>? = null
+    private var pendingMirrorResult: MethodChannel.Result? = null
     private var pipReady = false
     private var pipPlaying = false
     @Volatile private var resumed = false
@@ -221,6 +223,35 @@ class MainActivity : FlutterActivity() {
                 result.success(null)
             }
 
+            // Screen mirroring: asks for the screen-recording permission, then the service takes over.
+            "mirrorStart" -> {
+                if (pendingMirror != null) {
+                    result.error("busy", "Already starting", null)
+                    return
+                }
+                val dev = call.argument<Map<String, Any?>>("device")
+                if (dev == null) {
+                    result.error("bad_args", "device is required", null)
+                    return
+                }
+                pendingMirror = Triple(dev, call.argument<String>("format") ?: "ts", call.argument<String>("quality") ?: "balanced")
+                pendingMirrorResult = result
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
+                } else {
+                    askProjection()
+                }
+            }
+
+            "mirrorStop" -> {
+                MirrorService.stop(applicationContext)
+                result.success(null)
+            }
+
+            "mirrorState" -> result.success(MirrorService.lastStatus)
+
             "exitApp" -> {
                 AppExit.closeAll(applicationContext)
                 result.success(null)
@@ -247,8 +278,41 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun askProjection() {
+        try {
+            val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+            @Suppress("DEPRECATION")
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQUEST_PROJECTION)
+        } catch (e: Exception) {
+            pendingMirror = null
+            pendingMirrorResult?.error("mirror_failed", e.message ?: "Screen recording is not available", null)
+            pendingMirrorResult = null
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // With or without the sound permission the screen can be mirrored.
+        if (requestCode == REQUEST_AUDIO && pendingMirror != null) askProjection()
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_PROJECTION) {
+            val args = pendingMirror
+            val res = pendingMirrorResult
+            pendingMirror = null
+            pendingMirrorResult = null
+            if (args != null && res != null) {
+                if (resultCode == RESULT_OK && data != null) {
+                    MirrorService.start(applicationContext, resultCode, data, args.first, args.second, args.third)
+                    res.success(true)
+                } else {
+                    res.error("denied", "Screen recording was not allowed", null)
+                }
+            }
+            return
+        }
         if (requestCode != REQUEST_MEDIA) {
             @Suppress("DEPRECATION")
             super.onActivityResult(requestCode, resultCode, data)
@@ -409,5 +473,7 @@ class MainActivity : FlutterActivity() {
         @Volatile var current: MainActivity? = null
         @Volatile var visible = false
         private const val REQUEST_MEDIA = 4202
+        private const val REQUEST_PROJECTION = 4203
+        private const val REQUEST_AUDIO = 4204
     }
 }

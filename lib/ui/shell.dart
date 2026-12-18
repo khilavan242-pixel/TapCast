@@ -6,11 +6,12 @@ import 'browser_page.dart';
 import 'bookmarks_page.dart';
 import 'devices_sheet.dart';
 import 'files_page.dart';
+import 'mirror_page.dart';
 import 'recent_page.dart';
 import 'floating_mini.dart';
 import 'settings_page.dart';
 
-enum _Page { browser, bookmarks, files, recent, settings }
+enum _Page { browser, bookmarks, files, recent, mirror, settings }
 
 /// The main screen: a menu, the pages, and a small remote while something plays on the TV.
 class Shell extends StatefulWidget {
@@ -34,6 +35,7 @@ class _ShellState extends State<Shell> {
     _Page.bookmarks: 'Bookmarks',
     _Page.files: 'Phone files',
     _Page.recent: 'Recent',
+    _Page.mirror: 'Screen mirror',
     _Page.settings: 'Settings',
   };
 
@@ -115,6 +117,7 @@ class _ShellState extends State<Shell> {
                         BookmarksPage(controller: c, onOpen: _openUrl),
                         FilesPage(controller: c),
                         RecentPage(controller: c),
+                        MirrorPage(controller: c),
                         SettingsPage(controller: c),
                       ],
                     ),
@@ -156,6 +159,7 @@ class _ShellState extends State<Shell> {
             item(_Page.bookmarks, Icons.bookmark_rounded, 'Bookmarks'),
             item(_Page.files, Icons.folder_rounded, 'Phone files'),
             item(_Page.recent, Icons.history_rounded, 'Recent'),
+            item(_Page.mirror, Icons.screen_share_rounded, 'Screen mirror'),
             const Divider(),
             item(_Page.settings, Icons.settings_rounded, 'Settings'),
           ],

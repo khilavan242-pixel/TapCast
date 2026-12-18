@@ -13,6 +13,11 @@ object AppExit {
         val app = context.applicationContext
         thread(name = "app-exit") {
             try {
+                MirrorService.stop(app)
+            } catch (e: Exception) {
+                // not mirroring
+            }
+            try {
                 DlnaCaster.stopNow()
             } catch (e: Exception) {
                 // the TV may already be gone
@@ -29,6 +34,11 @@ object AppExit {
     fun swipedAway(context: Context) {
         val app = context.applicationContext
         thread(name = "app-exit") {
+            try {
+                MirrorService.stop(app)
+            } catch (e: Exception) {
+                // not mirroring
+            }
             try {
                 DlnaCaster.stopNow()
             } catch (e: Exception) {

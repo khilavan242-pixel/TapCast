@@ -72,6 +72,15 @@ class Native {
         .toList();
   }
 
+  // ---- screen mirroring ----
+
+  Future<void> mirrorStart(CastDevice device, {required String format, required String quality}) =>
+      _methods.invokeMethod<void>('mirrorStart', {'device': device.toMap(), 'format': format, 'quality': quality});
+
+  Future<void> mirrorStop() => _methods.invokeMethod<void>('mirrorStop');
+
+  Future<Map<dynamic, dynamic>?> mirrorState() => _methods.invokeMapMethod<dynamic, dynamic>('mirrorState');
+
   Future<void> exitApp() => _methods.invokeMethod<void>('exitApp');
 
   // ---- playing on the phone itself ----

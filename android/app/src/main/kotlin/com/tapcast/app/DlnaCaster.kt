@@ -149,6 +149,38 @@ object DlnaCaster {
         thread(name = "dlna-control") { s.control(action, value) }
     }
 
+    // ---- one live address (screen mirroring) ----
+
+    fun localAddressFor(d: Device): String = localIpFor(d.controlUrl)
+
+    /** Tells the TV to play [url] (a live stream the phone serves). */
+    fun playUrl(d: Device, url: String, title: String, mime: String) {
+        val flags = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+        val meta = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
+            "<item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>${esc(title)}</dc:title>" +
+            "<upnp:class>object.item.videoItem</upnp:class>" +
+            "<res protocolInfo=\"http-get:*:$mime:$flags\">${esc(url)}</res></item></DIDL-Lite>"
+        soapAt(d.controlUrl, d.serviceType, "SetAVTransportURI",
+            "<InstanceID>0</InstanceID><CurrentURI>${esc(url)}</CurrentURI><CurrentURIMetaData>${esc(meta)}</CurrentURIMetaData>")
+        soapAt(d.controlUrl, d.serviceType, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
+    }
+
+    fun stopDevice(d: Device) {
+        try {
+            soapAt(d.controlUrl, d.serviceType, "Stop", "<InstanceID>0</InstanceID>")
+        } catch (e: Exception) {
+            // the TV may already be gone
+        }
+    }
+
+    fun transportOf(d: Device): String? = try {
+        val xml = soapAt(d.controlUrl, d.serviceType, "GetTransportInfo", "<InstanceID>0</InstanceID>")
+        Regex("<CurrentTransportState>(.*?)</CurrentTransportState>").find(xml)?.groupValues?.get(1)
+    } catch (e: Exception) {
+        null
+    }
+
     /** Stops the TV and waits for it (used when the app is being closed). Call off the main thread. */
     fun stopNow() {
         val s = session ?: return
