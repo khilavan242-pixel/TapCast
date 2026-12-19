@@ -84,6 +84,8 @@ class Native {
         'keepScreen': keepScreen,
       });
 
+  Future<void> mirrorKeepScreen(bool on) => _methods.invokeMethod<void>('mirrorKeepScreen', {'on': on});
+
   Future<void> mirrorStop() => _methods.invokeMethod<void>('mirrorStop');
 
   Future<Map<dynamic, dynamic>?> mirrorState() => _methods.invokeMapMethod<dynamic, dynamic>('mirrorState');

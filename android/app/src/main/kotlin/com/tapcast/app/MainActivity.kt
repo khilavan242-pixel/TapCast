@@ -258,6 +258,11 @@ class MainActivity : FlutterActivity() {
 
             "mirrorState" -> result.success(MirrorService.lastStatus)
 
+            "mirrorKeepScreen" -> {
+                MirrorService.keepScreen(call.argument<Boolean>("on") ?: true)
+                result.success(null)
+            }
+
             "exitApp" -> {
                 AppExit.closeAll(applicationContext)
                 result.success(null)

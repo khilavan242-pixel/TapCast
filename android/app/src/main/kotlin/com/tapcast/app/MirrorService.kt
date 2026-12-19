@@ -47,6 +47,9 @@ class MirrorService : Service() {
     private var server: MirrorServer? = null
     private var device: DlnaCaster.Device? = null
     private var wake: PowerManager.WakeLock? = null
+    private var screenLock: PowerManager.WakeLock? = null
+    private var playedUrl = ""
+    private var playedMime = ""
     private var wifiLock: WifiManager.WifiLock? = null
     private var renderer: StretchRenderer? = null
     private val lines = ArrayList<String>()
@@ -115,7 +118,7 @@ class MirrorService : Service() {
     private fun status(s: String, message: String, extra: Map<String, Any?> = emptyMap()) {
         val m = mutableMapOf<String, Any?>("type" to "mirror", "status" to s, "message" to message)
         m.putAll(extra)
-        if (s == "starting" || s == "streaming") lastStatus = m else lastStatus = null
+        if (s == "starting" || s == "streaming" || s == "lost") lastStatus = m else lastStatus = null
         DlnaCaster.emitExternal(m)
     }
 
@@ -127,9 +130,8 @@ class MirrorService : Service() {
             // nothing was playing
         }
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        @Suppress("DEPRECATION")
-        val level = if (keepScreen) PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE else PowerManager.PARTIAL_WAKE_LOCK
-        wake = pm.newWakeLock(level, "tapcast:mirror").apply { acquire(4 * 60 * 60 * 1000L) }
+        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tapcast:mirror").apply { acquire(4 * 60 * 60 * 1000L) }
+        keepScreenOn(keepScreen)
         try {
             val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             @Suppress("DEPRECATION")
@@ -253,9 +255,27 @@ class MirrorService : Service() {
         val url = "http://$ip:${srv.port}/live.${if (hls) "m3u8" else "ts"}"
         log("Sending $url")
         val mime = if (hls) "application/vnd.apple.mpegurl" else "video/mp2t"
+        playedUrl = url
+        playedMime = mime
         DlnaCaster.playUrl(dev, url, "Phone screen", mime)
         status("streaming", "Mirroring to ${dev.name}")
         monitor(dev, srv)
+    }
+
+    /** Keeps the phone's screen on (dimmed) while mirroring; can be changed while it runs. */
+    fun keepScreenOn(on: Boolean) {
+        try {
+            screenLock?.let { if (it.isHeld) it.release() }
+            screenLock = null
+            if (on) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                @Suppress("DEPRECATION")
+                screenLock = pm.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE, "tapcast:mirror-screen")
+                    .apply { acquire(4 * 60 * 60 * 1000L) }
+            }
+        } catch (e: Exception) {
+            log("Could not keep the screen on")
+        }
     }
 
     private fun createVideoEncoder(w: Int, h: Int, bitrate: Int, fps: Int): MediaCodec {
@@ -342,10 +362,14 @@ class MirrorService : Service() {
         }
     }
 
-    /** Reports what the TV does, so a stream that does not play can be understood. */
+    /** Watches the box: tells the truth when it drops, and sends the stream again if it stopped. */
     private fun monitor(dev: DlnaCaster.Device, srv: MirrorServer) {
         thread(name = "mirror-monitor") {
             var ticks = 0
+            var silent = 0
+            var stopped = 0
+            var retries = 0
+            var lastRetry = 0L
             while (running) {
                 try {
                     Thread.sleep(2000)
@@ -354,12 +378,44 @@ class MirrorService : Service() {
                 }
                 ticks++
                 val state = DlnaCaster.transportOf(dev)
-                status(
-                    "streaming", "Mirroring to ${dev.name}",
-                    mapOf("clients" to srv.clientCount(), "kb" to srv.sent / 1024, "tv" to state, "requests" to srv.requests),
-                )
+                val extra = mapOf("clients" to srv.clientCount(), "kb" to srv.sent / 1024, "tv" to state, "requests" to srv.requests)
+                if (state == null) {
+                    silent++
+                    if (silent >= 3) status("lost", "Lost contact with ${dev.name}. Waiting for it…", extra)
+                    if (silent >= 30) {
+                        stopMirror("${dev.name} disconnected", error = true)
+                        return@thread
+                    }
+                    continue
+                }
+                silent = 0
+                val idle = state == "STOPPED" || state == "NO_MEDIA_PRESENT"
+                if (!idle) {
+                    stopped = 0
+                    retries = 0
+                    status("streaming", "Mirroring to ${dev.name}", extra)
+                } else if (ticks > 3) {
+                    stopped++
+                    status("lost", "${dev.name} is not playing the screen", extra)
+                    val now = System.currentTimeMillis()
+                    if (stopped >= 2 && now - lastRetry > 8000) {
+                        if (retries >= 3) {
+                            stopMirror("${dev.name} stopped playing", error = true)
+                            return@thread
+                        }
+                        retries++
+                        lastRetry = now
+                        stopped = 0
+                        log("The box stopped. Sending the stream again ($retries)")
+                        try {
+                            DlnaCaster.playUrl(dev, playedUrl, "Phone screen", playedMime)
+                        } catch (e: Exception) {
+                            log("Could not reach the box: ${e.message}")
+                        }
+                    }
+                }
                 if (ticks == 6 && srv.requests == 0) {
-                    log("The box has not asked for the stream yet (state: ${state ?: "unknown"})")
+                    log("The box has not asked for the stream yet (state: $state)")
                 }
             }
         }
@@ -384,6 +440,7 @@ class MirrorService : Service() {
         try { renderer?.release() } catch (e: Exception) { /* ignore */ }
         try { wifiLock?.release() } catch (e: Exception) { /* ignore */ }
         try { wake?.release() } catch (e: Exception) { /* ignore */ }
+        try { screenLock?.let { if (it.isHeld) it.release() } } catch (e: Exception) { /* ignore */ }
         renderer = null; wifiLock = null; display = null; record = null; venc = null; aenc = null; projection = null; server = null
         status(if (error) "error" else "stopped", reason)
         if (instance === this) instance = null
@@ -418,6 +475,10 @@ class MirrorService : Service() {
                 .putExtra("fill", args["fill"] as? String ?: "fit")
                 .putExtra("keepScreen", args["keepScreen"] as? Boolean ?: true)
             ContextCompat.startForegroundService(context, i)
+        }
+
+        fun keepScreen(on: Boolean) {
+            instance?.keepScreenOn(on)
         }
 
         fun stop(context: Context) {

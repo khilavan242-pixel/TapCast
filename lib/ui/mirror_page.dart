@@ -31,7 +31,7 @@ class _MirrorPageState extends State<MirrorPage> {
 
   CastController get c => widget.controller;
 
-  bool get _on => _status == 'starting' || _status == 'streaming';
+  bool get _on => _status == 'starting' || _status == 'streaming' || _status == 'lost';
 
   @override
   void initState() {
@@ -162,10 +162,13 @@ class _MirrorPageState extends State<MirrorPage> {
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Keep phone screen on (dimmed)'),
-              subtitle: const Text('Stops the screen switching off, which can stop the picture'),
+              title: const Text('Keep phone display on'),
+              subtitle: const Text('The screen stays on (dimmed) while mirroring. Works while mirroring too.'),
               value: _keepScreen,
-              onChanged: _on ? null : (v) => setState(() => _keepScreen = v),
+              onChanged: (v) {
+                setState(() => _keepScreen = v);
+                if (_on) c.native.mirrorKeepScreen(v).catchError((Object _) {});
+              },
             ),
             const SizedBox(height: 12),
             if (_on)
@@ -183,7 +186,7 @@ class _MirrorPageState extends State<MirrorPage> {
               ),
             const SizedBox(height: 12),
             if (_message.isNotEmpty)
-              Text(_message, style: theme.textTheme.bodyLarge?.copyWith(color: _status == 'error' ? scheme.error : null)),
+              Text(_message, style: theme.textTheme.bodyLarge?.copyWith(color: (_status == 'error' || _status == 'lost') ? scheme.error : null)),
             if (_on)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
